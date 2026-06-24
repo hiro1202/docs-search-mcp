@@ -16,7 +16,7 @@ GitHub Markdown RAG MCP サーバーを **4 フェーズ**に分けて作る。
 [Claude Code / Codex]
        │  Authorization: Bearer <JWT (Cognito M2M)>
        ▼
-  AgentCore Gateway  (MCP / Streamable HTTP / JSON-RPC)
+  AgentCore Gateway  (MCP Streamable HTTP / JSON-RPC)
        │  inbound: CUSTOM_JWT (Cognito)
        │  outbound: Gateway IAM Role
        ▼
@@ -33,6 +33,8 @@ GitHub Markdown RAG MCP サーバーを **4 フェーズ**に分けて作る。
        ▼
    github.com
 ```
+
+注: レスポンス content-type として `text/event-stream` はあり得るが、旧 SSE transport 前提ではなく MCP Streamable HTTP として扱う。
 
 リージョンは `ap-northeast-1`（東京）単一。AgentCore Gateway・S3 Vectors とも東京 GA 済み。
 
@@ -52,24 +54,24 @@ sync の Lambda 化（github-sync）と cron だけを最後（Phase 3）に回�
 
 ---
 
-## Phase 0 — Terraform 土台
+## Phase 0 — CDK 土台
 
 **目的**: 検索の「器」を一括で建てる。doc はまだ入れない。
 
 **建てる AWS リソース**
-- **S3 Vectors**（`awscc` プロバイダ）: vector bucket / index（1024次元・float32・cosine）
+- **S3 Vectors**（CloudFormation L1 `CfnResource`）: vector bucket / index（1024次元・float32・cosine）
 - **Bedrock Knowledge Base**: `storage_configuration.type = "S3_VECTORS"`
 - **CUSTOM データソース**: GitHub ネイティブコネクタは無いので CUSTOM
 - **Cognito**: User Pool / Resource Server(scope `invoke`) / M2M App Client(client_credentials)
 - **Lambda `mcp-rag-server`**: 箱だけデプロイ（中身は Phase 2 で実装）
-- **AgentCore Gateway**: `authorizer_type = CUSTOM_JWT` / `protocol_type = MCP` + Lambda target
+- **AgentCore Gateway**: CDK L2 `Gateway` / `GatewayTarget` + Lambda target（CUSTOM_JWT / MCP）
 - 各 IAM ロール（KB / Lambda / Gateway、最小権限）
 
-**手動が必要な作業（Terraform 不可）**
+**手動が必要な作業（IaC 不可）**
 - Bedrock コンソールで `amazon.titan-embed-text-v2:0` の **Model access を有効化**（アカウント単位）
 
 ```
-Terraform apply で建つもの（まだ doc は空）
+CDK deploy で建つもの（まだ doc は空）
 
    Cognito ──(JWT発行)──┐
                         ▼
@@ -82,10 +84,10 @@ Terraform apply で建つもの（まだ doc は空）
 ```
 
 **完了の確認**
-- `terraform apply` がエラーなく完了
-- `terraform output` に `gateway_url` / `cognito_token_endpoint` / client_id/secret が出る
-- ⚠️ apply 前に必ず `terraform plan` で新サービスのネストブロック名を実スキーマと突き合わせる
-  （例: `inline_payloads`（複数形）など。`hashicorp/aws ~> 6.49` 前提）
+- `npx cdk deploy` がエラーなく完了
+- `cdk-outputs.json`（`--outputs-file`）に `gatewayUrl` / `cognitoTokenEndpoint` / `cognitoUserPoolId` / clientId が出る（client secret は出さない）
+- ⚠️ deploy 前に必ず `cdk diff` / `cdk synth` で生成 CloudFormation を確認する
+  （AgentCore は CDK L2、S3 Vectors は CloudFormation L1。プロパティ名は CDK / CFN ドキュメントを正とする）
 
 ---
 
@@ -172,7 +174,7 @@ Terraform apply で建つもの（まだ doc は空）
 **新規 AWS リソース**
 - **Lambda `github-sync`**: Phase 1 の `internal/*` をそのまま再利用して Lambda 化
 - **EventBridge Scheduler**: `cron(0 18 * * ? *)` = 03:00 JST
-  - 変数 `enable_schedule`（既定 true）で ENABLED / DISABLED を切替。完全手動運用も可
+  - context `enableSchedule`（既定 true）で ENABLED / DISABLED を切替。完全手動運用も可
 - private 拡張時のみ: Secrets Manager（GitHub PAT）+ sync Lambda に `secretsmanager:GetSecretValue`
 
 ```
@@ -189,7 +191,7 @@ EventBridge Scheduler (日次 03:00 JST)
 **完了の確認**
 - 手動 `aws lambda invoke ... github-sync` で `{ingested, deleted, skipped}` が返る
 - 翌朝の cron 後、CloudWatch Logs で投入件数を確認
-- repo を `terraform.tfvars` に足したら、apply 後にフル同期を 1 回手動で叩けば即反映
+- repo を `cdk/config.ts` に足したら、`npx cdk deploy` 後にフル同期を 1 回手動で叩けば即反映
 
 ---
 
@@ -204,7 +206,7 @@ EventBridge Scheduler (日次 03:00 JST)
 手順:
 1. GitHub で fine-grained PAT（`Contents: Read`）発行
 2. Secrets Manager に保存
-3. `terraform.tfvars` を `github_auth_mode = "pat"` に → `terraform apply`
+3. `cdk/config.ts` を `githubAuthMode: "pat"` に → `npx cdk deploy`
 4. 再同期
 
 ---
@@ -214,4 +216,4 @@ EventBridge Scheduler (日次 03:00 JST)
 学習用途（月数十クエリ・500 ファイル想定）で **概ね $0.2〜1.0/月**。
 支配項は Titan 埋め込み（入力トークン量）と Lambda 実行時間。S3 Vectors のアイドル固定費はほぼゼロ。
 （OpenSearch Serverless を選ぶと最低 ~$350/月の固定費が乗るので学習用途では選ばない。）
-不要時は `terraform destroy` で一掃可能。
+不要時は `npx cdk destroy` で一掃可能。
