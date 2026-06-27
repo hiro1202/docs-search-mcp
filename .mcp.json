@@ -12,6 +12,10 @@
         "--metadata",
         "AWS_REGION=us-west-2"
       ]
+    },
+    "drawio": {
+      "command": "npx",
+      "args": ["@drawio/mcp"]
     }
   }
 }
